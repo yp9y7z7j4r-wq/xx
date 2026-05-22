@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>指尖魔法 3D 粒子特效</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      touch-action: none;
+      font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    }
+
+    #app {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    #inputVideo {
+      position: fixed;
+      left: -9999px;
+      top: -9999px;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #startBtn {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      z-index: 20;
+      transform: translate(-50%, -50%);
+      padding: 15px 26px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: rgba(255, 255, 255, 0.14);
+      color: rgba(255, 255, 255, 0.96);
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      cursor: pointer;
+    }
+
+    #startBtn.hidden {
+      display: none;
+    }
+
+    #fullscreenBtn {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 10;
+      width: 46px;
+      height: 46px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.12);
+      color: rgba(255, 255, 255, 0.9);
+      font-size: 22px;
+      line-height: 1;
+      cursor: pointer;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+
+    #fullscreenBtn:active {
+      transform: scale(0.94);
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app">
+    <button id="startBtn">点击启动</button>
+    <button id="fullscreenBtn" title="全屏">⛶</button>
+    <video id="inputVideo" autoplay playsinline muted></video>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+  <script>
+    (() => {
+      const app = document.getElementById("app");
+      const video = document.getElementById("inputVideo");
+      const startBtn = document.getElementById("startBtn");
+      const fullscreenBtn = document.getElementById("fullscreenBtn");
+
+      const FINAL_TEXT = "王晨宇是🐷";
+
+      let width = window.innerWidth;
+      let height = window.innerHeight;
+      let mobile = Math.min(width, height) <= 700;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x000000);
+
+      const camera = new THREE.OrthographicCamera(
+        -width / 2,
+        width / 2,
+        height / 2,
+        -height / 2,
+        -2600,
+        2600
+      );
+      camera.position.set(0, 0, 1000);
+      camera.lookAt(0, 0, 0);
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        powerPreference: "high-performance"
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.45 : 2));
+      renderer.setSize(width, height);
+      renderer.setClearColor(0x000000, 1);
+      app.appendChild(renderer.domElement);
+
+      const ambient = new THREE.AmbientLight(0xffffff, 1.45);
+      scene.add(ambient);
+
+      const keyLight = new THREE.DirectionalLight(0xffffff, 1.9);
+      keyLight.position.set(260, 420, 560);
+      scene.add(keyLight);
+
+      const pinkLight = new THREE.PointLight(0xff58cc, 2.1, 1500);
+      pinkLight.position.set(-280, -80, 520);
+      scene.add(pinkLight);
+
+      const goldLight = new THREE.PointLight(0xffd36a, 1.5, 1400);
+      goldLight.position.set(260, -240, 380);
+      scene.add(goldLight);
+
+      const decorGroup = new THREE.Group();
+      const burstGroup = new THREE.Group();
+      const textGroup = new THREE.Group();
+      scene.add(decorGroup, burstGroup, textGroup);
+
+      const clock = new THREE.Clock();
+
+      let currentText = null;
+      let currentGlow = null;
+      let currentState = "idle";
+      let lastStableCount = -1;
+      let candidateCount = -1;
+      let candidateFrames = 0;
+
+      function rand(min, max) {
+        return Math.random() * (max - min) + min;
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function clamp(v, min, max) {
+        return Math.max(min, Math.min(max, v));
+      }
+
+      function createCircleTexture() {
+        const c = document.createElement("canvas");
+        c.width = 96;
+        c.height = 96;
+        const ctx = c.getContext("2d");
+        const g = ctx.createRadialGradient(48, 48, 0, 48, 48, 48);
+        g.addColorStop(0, "rgba(255,255,255,1)");
+        g.addColorStop(0.25, "rgba(255,255,255,0.95)");
+        g.addColorStop(0.62, "rgba(255,255,255,0.32)");
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 96, 96);
+        return new THREE.CanvasTexture(c);
+      }
+
+      function createHeartTexture() {
+        const c = document.createElement("canvas");
+        c.width = 128;
+        c.height = 128;
+        const ctx = c.getContext("2d");
+
+        ctx.translate(64, 66);
+        ctx.scale(1.05, 1.05);
+        const g = ctx.createRadialGradient(0, -16, 4, 0, 0, 62);
+        g.addColorStop(0, "rgba(255,255,255,1)");
+        g.addColorStop(0.2, "rgba(255,130,196,1)");
+        g.addColorStop(1, "rgba(255,42,134,0)");
+
+        ctx.beginPath();
+        ctx.moveTo(0, 36);
+        ctx.bezierCurveTo(-58, -8, -35, -52, 0, -24);
+        ctx.bezierCurveTo(35, -52, 58, -8, 0, 36);
+        ctx.fillStyle = g;
+        ctx.fill();
+
+        return new THREE.CanvasTexture(c);
+      }
+
+      const particleTexture = createCircleTexture();
+      const heartTexture = createHeartTexture();
+
+      function disposeObject(obj) {
+        obj.traverse((child) => {
+          if (child.geometry && !child.geometry.userData.keep) {
+            child.geometry.dispose();
+          }
+
+          if (child.material) {
+            if (Array.isArray(child.material)) {
+              child.material.forEach((m) => m.dispose && m.dispose());
+            } else {
+              child.material.dispose && child.material.dispose();
+            }
+          }
+        });
+      }
+
+      function clearText() {
+        if (currentText) {
+          textGroup.remove(currentText.points);
+          disposeObject(currentText.points);
+          currentText = null;
+        }
+
+        if (currentGlow) {
+          textGroup.remove(currentGlow);
+          disposeObject(currentGlow);
+          currentGlow = null;
+        }
+      }
+
+      function clearDecor() {
+        while (decorGroup.children.length) {
+          const child = decorGroup.children.pop();
+          disposeObject(child);
+        }
+
+        while (burstGroup.children.length) {
+          const child = burstGroup.children.pop();
+          disposeObject(child);
+        }
+      }
+
+      function resetScene() {
+        clearText();
+        clearDecor();
+        currentState = "idle";
+      }
+
+      function makeTextCanvas(text, mode) {
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+        canvas.width = mobile ? 1500 : 2200;
+        canvas.height = mobile ? 1500 : 900;
+
+        const isDigit = mode === "digit";
+        const isFinal = mode === "final";
+        const portraitFinal = isFinal && height > width;
+
+        const fontFamily =
+          '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Color Emoji", "Apple Color Emoji", sans-serif';
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.lineJoin = "round";
+
+        if (isDigit) {
+          let size = mobile ? 620 : 560;
+          while (size > 60) {
+            ctx.font = `900 ${size}px ${fontFamily}`;
+            const w = ctx.measureText(text).width;
+            if (w < canvas.width * 0.78 && size < canvas.height * 0.72) break;
+            size -= 8;
+          }
+
+          ctx.font = `900 ${size}px ${fontFamily}`;
+          ctx.lineWidth = Math.max(8, size * 0.035);
+          ctx.strokeStyle = "rgba(255,255,255,0.38)";
+          ctx.fillStyle = "#fff";
+          ctx.strokeText(text, canvas.width / 2, canvas.height / 2);
+          ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+        } else if (portraitFinal) {
+          let textSize = 230;
+          let pigSize = 410;
+
+          while (textSize > 80) {
+            ctx.font = `900 ${textSize}px ${fontFamily}`;
+            const w1 = ctx.measureText("王晨宇是").width;
+            ctx.font = `900 ${pigSize}px ${fontFamily}`;
+            const w2 = ctx.measureText("🐷").width;
+
+            if (w1 < canvas.width * 0.88 && w2 < canvas.width * 0.88 && textSize + pigSize < canvas.height * 0.62) {
+              break;
+            }
+
+            textSize -= 6;
+            pigSize -= 8;
+          }
+
+          const y1 = canvas.height * 0.43;
+          const y2 = canvas.height * 0.63;
+
+          ctx.font = `900 ${textSize}px ${fontFamily}`;
+          ctx.lineWidth = Math.max(10, textSize * 0.045);
+          ctx.strokeStyle = "rgba(255,255,255,0.42)";
+          ctx.fillStyle = "#fff";
+          ctx.strokeText("王晨宇是", canvas.width / 2, y1);
+          ctx.fillText("王晨宇是", canvas.width / 2, y1);
+
+          ctx.font = `900 ${pigSize}px ${fontFamily}`;
+          ctx.lineWidth = Math.max(12, pigSize * 0.04);
+          ctx.strokeText("🐷", canvas.width / 2, y2);
+          ctx.fillText("🐷", canvas.width / 2, y2);
+        } else {
+          let size = mobile ? 210 : 250;
+
+          while (size > 60) {
+            ctx.font = `900 ${size}px ${fontFamily}`;
+            const w = ctx.measureText(text).width;
+            if (w < canvas.width * 0.9 && size < canvas.height * 0.5) break;
+            size -= 6;
+          }
+
+          ctx.font = `900 ${size}px ${fontFamily}`;
+          ctx.lineWidth = Math.max(8, size * 0.04);
+          ctx.strokeStyle = "rgba(255,255,255,0.42)";
+          ctx.fillStyle = "#fff";
+          ctx.strokeText(text, canvas.width / 2, canvas.height / 2);
+          ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+        }
+
+        return { canvas, ctx };
+      }
+
+      function makeTextParticles(text, mode) {
+        clearText();
+
+        const isDigit = mode === "digit";
+        const isFinal = mode === "final";
+        const { canvas, ctx } = makeTextCanvas(text, mode);
+
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const gap = isDigit ? 5 : mobile ? 7 : 6;
+        const raw = [];
+
+        for (let y = 0; y < canvas.height; y += gap) {
+          for (let x = 0; x < canvas.width; x += gap) {
+            const a = image[(y * canvas.width + x) * 4 + 3];
+            if (a > 70) {
+              raw.push({
+                x: x - canvas.width / 2,
+                y: canvas.height / 2 - y
+              });
+            }
+          }
+        }
+
+        const maxPoints = isDigit ? 6200 : mobile ? 7800 : 11000;
+        while (raw.length > maxPoints) {
+          raw.splice(Math.floor(Math.random() * raw.length), 1);
+        }
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+
+        raw.forEach((p) => {
+          minX = Math.min(minX, p.x);
+          maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, p.y);
+          maxY = Math.max(maxY, p.y);
+        });
+
+        const rawW = Math.max(1, maxX - minX);
+        const rawH = Math.max(1, maxY - minY);
+
+        const fitW = isDigit ? Math.min(width * 0.38, 390) : width * 0.9;
+        const fitH = isDigit ? Math.min(height * 0.58, 500) : height * (height > width ? 0.66 : 0.42);
+        const scale = Math.min(fitW / rawW, fitH / rawH);
+
+        const count = raw.length;
+        const positions = new Float32Array(count * 3);
+        const starts = new Float32Array(count * 3);
+        const targets = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+        const seeds = new Float32Array(count);
+
+        const digitPalette = [
+          new THREE.Color(0xffffff),
+          new THREE.Color(0x8af7ff),
+          new THREE.Color(0xb993ff),
+          new THREE.Color(0xfff3aa)
+        ];
+
+        const finalPalette = [
+          new THREE.Color(0xff5fa2),
+          new THREE.Color(0xff9edc),
+          new THREE.Color(0xffffff),
+          new THREE.Color(0xffd166),
+          new THREE.Color(0xff70ff),
+          new THREE.Color(0xff3d81)
+        ];
+
+        const palette = isDigit ? digitPalette : finalPalette;
+
+        for (let i = 0; i < count; i++) {
+          const p = raw[i];
+
+          const tx = p.x * scale;
+          const ty = p.y * scale + (isFinal && height > width ? 20 : 0);
+          const tz = isDigit ? rand(-12, 12) : rand(-62, 62);
+
+          let sx;
+          let sy;
+          let sz;
+
+          if (isDigit) {
+            sx = tx + rand(-10, 10);
+            sy = ty + rand(-10, 10);
+            sz = tz;
+          } else {
+            const angle = rand(0, Math.PI * 2);
+            const radius = rand(40, Math.max(width, height) * 0.88);
+            sx = Math.cos(angle) * radius;
+            sy = Math.sin(angle) * radius;
+            sz = rand(-700, 700);
+          }
+
+          positions[i * 3] = sx;
+          positions[i * 3 + 1] = sy;
+          positions[i * 3 + 2] = sz;
+
+          starts[i * 3] = sx;
+          starts[i * 3 + 1] = sy;
+          starts[i * 3 + 2] = sz;
+
+          targets[i * 3] = tx;
+          targets[i * 3 + 1] = ty;
+          targets[i * 3 + 2] = tz;
+
+          const color = palette[Math.floor(Math.random() * palette.length)];
+          const boost = isFinal ? rand(0.92, 1.18) : rand(0.85, 1.05);
+          colors[i * 3] = clamp(color.r * boost, 0, 1);
+          colors[i * 3 + 1] = clamp(color.g * boost, 0, 1);
+          colors[i * 3 + 2] = clamp(color.b * boost, 0, 1);
+
+          seeds[i] = Math.random() * 1000;
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+        const mat = new THREE.PointsMaterial({
+          size: isDigit ? (mobile ? 8 : 6.2) : (mobile ? 6.8 : 5.3),
+          map: particleTexture,
+          vertexColors: true,
+          transparent: true,
+          opacity: 1,
+          alphaTest: 0.01,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+
+        const points = new THREE.Points(geo, mat);
+        points.position.set(0, isDigit ? 0 : height > width ? 20 : 36, 120);
+        textGroup.add(points);
+
+        if (isFinal) {
+          const glowGeo = geo.clone();
+          const glowMat = new THREE.PointsMaterial({
+            size: mobile ? 18 : 14,
+            map: particleTexture,
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.18,
+            alphaTest: 0.01,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+          });
+
+          currentGlow = new THREE.Points(glowGeo, glowMat);
+          currentGlow.position.copy(points.position);
+          currentGlow.scale.setScalar(1.015);
+          textGroup.add(currentGlow);
+        }
+
+        currentText = {
+          points,
+          glow: currentGlow,
+          starts,
+          targets,
+          seeds,
+          birth: clock.elapsedTime,
+          mode
+        };
+      }
+
+      function showNumber(num) {
+        const nextState = `num${num}`;
+        if (currentState === nextState) return;
+
+        clearDecor();
+        makeTextParticles(String(num), "digit");
+        currentState = nextState;
+      }
+
+      const balloonGeo = new THREE.SphereGeometry(18, 24, 24);
+      const knotGeo = new THREE.ConeGeometry(5, 9, 10);
+      const petalGeo = new THREE.SphereGeometry(6, 14, 14);
+      const flowerCenterGeo = new THREE.SphereGeometry(4.8, 14, 14);
+      const stemGeo = new THREE.CylinderGeometry(1.1, 1.5, 42, 10);
+
+      [balloonGeo, knotGeo, petalGeo, flowerCenterGeo, stemGeo].forEach((g) => {
+        g.userData.keep = true;
+      });
+
+      function makeBalloon() {
+        const group = new THREE.Group();
+        const color = new THREE.Color().setHSL(rand(0.86, 1.04) % 1, 0.9, rand(0.58, 0.72));
+
+        const mat = new THREE.MeshStandardMaterial({
+          color,
+          roughness: 0.32,
+          metalness: 0.03,
+          emissive: color.clone().multiplyScalar(0.22)
+        });
+
+        const body = new THREE.Mesh(balloonGeo, mat);
+        body.scale.set(rand(0.78, 1.2), rand(1.16, 1.55), rand(0.76, 1.12));
+        body.position.y = 18;
+        group.add(body);
+
+        const highlight = new THREE.Mesh(
+          new THREE.SphereGeometry(4, 12, 12),
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.42
+          })
+        );
+        highlight.position.set(-6, 28, 10);
+        highlight.scale.set(0.75, 1.2, 0.35);
+        group.add(highlight);
+
+        const knot = new THREE.Mesh(knotGeo, mat);
+        knot.position.y = -9;
+        knot.rotation.x = Math.PI;
+        group.add(knot);
+
+        const stringGeo = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(0, -16, 0),
+          new THREE.Vector3(rand(-3, 3), -46, 0),
+          new THREE.Vector3(rand(-5, 5), -78, 0)
+        ]);
+
+        const string = new THREE.Line(
+          stringGeo,
+          new THREE.LineBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0.45
+          })
+        );
+        group.add(string);
+
+        const s = mobile ? rand(0.92, 1.55) : rand(0.82, 1.45);
+        group.scale.setScalar(s);
+        group.position.set(
+          rand(-width * 0.56, width * 0.56),
+          -height * 0.76 - rand(0, height * 0.7),
+          rand(-380, 120)
+        );
+
+        group.userData = {
+          type: "balloon",
+          vy: mobile ? rand(85, 150) : rand(105, 190),
+          amp: rand(16, 44),
+          freq: rand(0.65, 1.7),
+          phase: rand(0, Math.PI * 2),
+          spin: rand(-0.28, 0.28)
+        };
+
+        return group;
+      }
+
+      function makeFlower() {
+        const group = new THREE.Group();
+
+        const petalColor = new THREE.Color().setHSL(rand(0.88, 1.08) % 1, 0.95, rand(0.62, 0.78));
+        const centerColor = new THREE.Color(0xffd166);
+        const stemColor = new THREE.Color(0x3ee77b);
+
+        const petalMat = new THREE.MeshStandardMaterial({
+          color: petalColor,
+          roughness: 0.48,
+          emissive: petalColor.clone().multiplyScalar(0.18)
+        });
+
+        const centerMat = new THREE.MeshStandardMaterial({
+          color: centerColor,
+          roughness: 0.35,
+          emissive: centerColor.clone().multiplyScalar(0.2)
+        });
+
+        const stemMat = new THREE.MeshStandardMaterial({
+          color: stemColor,
+          roughness: 0.72,
+          emissive: stemColor.clone().multiplyScalar(0.08)
+        });
+
+        const petals = 8;
+        for (let i = 0; i < petals; i++) {
+          const angle = (i / petals) * Math.PI * 2;
+          const petal = new THREE.Mesh(petalGeo, petalMat);
+          petal.position.set(Math.cos(angle) * 10, Math.sin(angle) * 10 + 12, 0);
+          petal.scale.set(2.05, 0.78, 0.36);
+          petal.rotation.z = angle;
+          group.add(petal);
+        }
+
+        const center = new THREE.Mesh(flowerCenterGeo, centerMat);
+        center.position.y = 12;
+        center.position.z = 1;
+        group.add(center);
+
+        const stem = new THREE.Mesh(stemGeo, stemMat);
+        stem.position.y = -20;
+        stem.rotation.z = rand(-0.28, 0.28);
+        group.add(stem);
+
+        const s = mobile ? rand(0.92, 1.7) : rand(0.82, 1.48);
+        group.scale.setScalar(s);
+        group.position.set(
+          rand(-width * 0.58, width * 0.58),
+          -height * 0.8 - rand(0, height * 0.72),
+          rand(-350, 160)
+        );
+
+        group.userData = {
+          type: "flower",
+          vy: mobile ? rand(70, 125) : rand(88, 155),
+          amp: rand(16, 46),
+          freq: rand(0.75, 2.0),
+          phase: rand(0, Math.PI * 2),
+          spin: rand(-0.75, 0.75)
+        };
+
+        return group;
+      }
+
+      function makeHeartSprite() {
+        const mat = new THREE.SpriteMaterial({
+          map: heartTexture,
+          color: 0xffffff,
+          transparent: true,
+          opacity: rand(0.62, 0.96),
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+
+        const sprite = new THREE.Sprite(mat);
+        const s = mobile ? rand(22, 48) : rand(20, 42);
+        sprite.scale.set(s, s, 1);
+        sprite.position.set(
+          rand(-width * 0.52, width * 0.52),
+          -height * 0.72 - rand(0, height * 0.6),
+          rand(-260, 260)
+        );
+
+        sprite.userData = {
+          type: "heart",
+          vy: rand(85, 165),
+          amp: rand(20, 56),
+          freq: rand(1, 2.6),
+          phase: rand(0, Math.PI * 2),
+          spin: rand(-1.2, 1.2)
+        };
+
+        return sprite;
+      }
+
+      function makeBurst() {
+        const count = mobile ? 1300 : 1900;
+        const positions = new Float32Array(count * 3);
+        const velocities = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+
+        const palette = [
+          new THREE.Color(0xff4fa3),
+          new THREE.Color(0xffd166),
+          new THREE.Color(0xffffff),
+          new THREE.Color(0xff6bff),
+          new THREE.Color(0x8af7ff)
+        ];
+
+        for (let i = 0; i < count; i++) {
+          const k = i * 3;
+          const angle = rand(0, Math.PI * 2);
+          const up = rand(-0.8, 0.8);
+          const speed = rand(170, mobile ? 560 : 720);
+          const zspeed = rand(-260, 260);
+
+          positions[k] = rand(-10, 10);
+          positions[k + 1] = rand(-10, 10);
+          positions[k + 2] = rand(-20, 20);
+
+          velocities[k] = Math.cos(angle) * speed;
+          velocities[k + 1] = Math.sin(angle) * speed + up * 150;
+          velocities[k + 2] = zspeed;
+
+          const color = palette[Math.floor(Math.random() * palette.length)];
+          colors[k] = color.r;
+          colors[k + 1] = color.g;
+          colors[k + 2] = color.b;
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+        const mat = new THREE.PointsMaterial({
+          size: mobile ? 5.8 : 4.8,
+          map: particleTexture,
+          vertexColors: true,
+          transparent: true,
+          opacity: 1,
+          alphaTest: 0.01,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+
+        const points = new THREE.Points(geo, mat);
+        points.position.z = 80;
+        points.userData = {
+          type: "burst",
+          birth: clock.elapsedTime,
+          velocities,
+          life: 1.85
+        };
+
+        burstGroup.add(points);
+      }
+
+      function makeRing() {
+        const count = 520;
+        const positions = new Float32Array(count * 3);
+        const velocities = new Float32Array(count * 3);
+        const colors = new Float32Array(count * 3);
+
+        for (let i = 0; i < count; i++) {
+          const k = i * 3;
+          const angle = (i / count) * Math.PI * 2;
+          const speed = mobile ? rand(180, 330) : rand(220, 420);
+
+          positions[k] = 0;
+          positions[k + 1] = 0;
+          positions[k + 2] = rand(-15, 15);
+
+          velocities[k] = Math.cos(angle) * speed;
+          velocities[k + 1] = Math.sin(angle) * speed;
+          velocities[k + 2] = rand(-80, 80);
+
+          colors[k] = 1;
+          colors[k + 1] = rand(0.42, 0.9);
+          colors[k + 2] = rand(0.7, 1);
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+        geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+
+        const mat = new THREE.PointsMaterial({
+          size: mobile ? 7.5 : 6.5,
+          map: particleTexture,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.9,
+          alphaTest: 0.01,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        });
+
+        const points = new THREE.Points(geo, mat);
+        points.position.z = 60;
+        points.userData = {
+          type: "ring",
+          birth: clock.elapsedTime,
+          velocities,
+          life: 1.25
+        };
+
+        burstGroup.add(points);
+      }
+
+      function launchDecor() {
+        clearDecor();
+
+        makeBurst();
+        makeRing();
+
+        const balloonCount = mobile ? 58 : 96;
+        const flowerCount = mobile ? 42 : 72;
+        const heartCount = mobile ? 50 : 82;
+
+        for (let i = 0; i < balloonCount; i++) decorGroup.add(makeBalloon());
+        for (let i = 0; i < flowerCount; i++) decorGroup.add(makeFlower());
+        for (let i = 0; i < heartCount; i++) decorGroup.add(makeHeartSprite());
+      }
+
+      function showFinal() {
+        if (currentState === "final") return;
+        makeTextParticles(FINAL_TEXT, "final");
+        launchDecor();
+        currentState = "final";
+      }
+
+      function updateTextParticles(t) {
+        if (!currentText) return;
+
+        const { points, glow, starts, targets, seeds, birth, mode } = currentText;
+        const pos = points.geometry.attributes.position.array;
+        const isDigit = mode === "digit";
+        const duration = isDigit ? 0.12 : 0.48;
+        const p = Math.min(1, (t - birth) / duration);
+        const ease = 1 - Math.pow(1 - p, 4);
+
+        for (let i = 0; i < seeds.length; i++) {
+          const k = i * 3;
+          const seed = seeds[i];
+          const shimmer = Math.sin(t * 3.6 + seed) * (isDigit ? 0.5 : 1.2);
+          const shimmer2 = Math.cos(t * 2.9 + seed * 0.63) * (isDigit ? 0.4 : 1.0);
+
+          pos[k] = lerp(starts[k], targets[k], ease) + shimmer;
+          pos[k + 1] = lerp(starts[k + 1], targets[k + 1], ease) + shimmer2;
+          pos[k + 2] = lerp(starts[k + 2], targets[k + 2], ease);
+        }
+
+        points.geometry.attributes.position.needsUpdate = true;
+
+        if (glow) {
+          glow.geometry.attributes.position.array.set(pos);
+          glow.geometry.attributes.position.needsUpdate = true;
+          glow.material.opacity = 0.14 + Math.sin(t * 3) * 0.04;
+        }
+      }
+
+      function updateDecor(dt, t) {
+        const top = height * 0.72 + 260;
+        const bottom = -height * 0.84 - 560;
+
+        decorGroup.children.forEach((obj) => {
+          const u = obj.userData;
+
+          obj.position.y += u.vy * dt;
+          obj.position.x += Math.sin(t * u.freq + u.phase) * u.amp * dt;
+          obj.rotation.z += u.spin * dt;
+
+          if (u.type === "balloon") {
+            obj.rotation.y = Math.sin(t * u.freq + u.phase) * 0.35;
+          }
+
+          if (u.type === "flower") {
+            obj.rotation.x = Math.sin(t * u.freq + u.phase) * 0.2;
+          }
+
+          if (u.type === "heart") {
+            const scalePulse = 1 + Math.sin(t * 4 + u.phase) * 0.08;
+            obj.scale.x *= scalePulse > 1 ? 1.001 : 0.999;
+          }
+
+          if (obj.position.y > top) {
+            obj.position.y = bottom - rand(0, 360);
+            obj.position.x = rand(-width * 0.58, width * 0.58);
+            obj.position.z = rand(-360, 240);
+          }
+        });
+
+        for (let i = burstGroup.children.length - 1; i >= 0; i--) {
+          const obj = burstGroup.children[i];
+          const u = obj.userData;
+          const age = t - u.birth;
+          const pos = obj.geometry.attributes.position.array;
+          const vel = u.velocities;
+
+          for (let j = 0; j < pos.length; j += 3) {
+            pos[j] += vel[j] * dt;
+            pos[j + 1] += vel[j + 1] * dt;
+            pos[j + 2] += vel[j + 2] * dt;
+            vel[j] *= 0.986;
+            vel[j + 1] *= 0.986;
+            vel[j + 2] *= 0.986;
+          }
+
+          obj.geometry.attributes.position.needsUpdate = true;
+          obj.material.opacity = Math.max(0, 1 - age / u.life);
+
+          if (age > u.life) {
+            burstGroup.remove(obj);
+            disposeObject(obj);
+          }
+        }
+      }
+
+      function animate() {
+        requestAnimationFrame(animate);
+
+        const dt = Math.min(clock.getDelta(), 0.033);
+        const t = clock.elapsedTime;
+
+        updateTextParticles(t);
+        updateDecor(dt, t);
+
+        renderer.render(scene, camera);
+      }
+
+      animate();
+
+      function distance(a, b) {
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const dz = (a.z || 0) - (b.z || 0);
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+
+      function isFingerOpen(lm, tip, pip) {
+        return lm[tip].y < lm[pip].y - 0.016 && distance(lm[tip], lm[0]) > distance(lm[pip], lm[0]) * 1.01;
+      }
+
+      function countFingers(lm) {
+        const palm = Math.max(0.001, distance(lm[0], lm[9]));
+
+        const indexOpen = isFingerOpen(lm, 8, 6);
+        const middleOpen = isFingerOpen(lm, 12, 10);
+        const ringOpen = isFingerOpen(lm, 16, 14);
+        const pinkyOpen = isFingerOpen(lm, 20, 18);
+
+        const thumbSideOpen = Math.abs(lm[4].x - lm[2].x) > palm * 0.2;
+        const thumbAwayFromPalm = distance(lm[4], lm[9]) > distance(lm[2], lm[9]) * 0.8;
+        const thumbLong = distance(lm[4], lm[2]) > palm * 0.22;
+        const thumbOpen = thumbSideOpen && thumbAwayFromPalm && thumbLong;
+
+        return [thumbOpen, indexOpen, middleOpen, ringOpen, pinkyOpen].filter(Boolean).length;
+      }
+
+      function isOpenPalm(lm) {
+        const palm = Math.max(0.001, distance(lm[0], lm[9]));
+
+        const longFingersOpen =
+          isFingerOpen(lm, 8, 6) &&
+          isFingerOpen(lm, 12, 10) &&
+          isFingerOpen(lm, 16, 14) &&
+          isFingerOpen(lm, 20, 18);
+
+        const tips = [4, 8, 12, 16, 20].map((i) => lm[i]);
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+
+        tips.forEach((p) => {
+          minX = Math.min(minX, p.x);
+          maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, p.y);
+          maxY = Math.max(maxY, p.y);
+        });
+
+        const spreadX = maxX - minX;
+        const spreadY = maxY - minY;
+        const spreadEnough = spreadX > palm * 1.28 || spreadY > palm * 1.18;
+        const thumbOut = distance(lm[4], lm[8]) > palm * 0.48 || distance(lm[4], lm[12]) > palm * 0.72;
+
+        return longFingersOpen && (spreadEnough || thumbOut);
+      }
+
+      function handleGesture(count) {
+        if (count === 0) {
+          resetScene();
+          lastStableCount = 0;
+          candidateCount = 0;
+          candidateFrames = 0;
+          return;
+        }
+
+        if (count === candidateCount) {
+          candidateFrames++;
+        } else {
+          candidateCount = count;
+          candidateFrames = 1;
+        }
+
+        const neededFrames = count === 5 ? 1 : 2;
+        if (candidateFrames < neededFrames) return;
+        if (count === lastStableCount && currentState !== "idle") return;
+
+        lastStableCount = count;
+
+        if (count === 1 || count === 2 || count === 3) {
+          showNumber(count);
+          return;
+        }
+
+        if (count === 5) {
+          showFinal();
+        }
+      }
+
+      function onHandResults(results) {
+        if (!results.multiHandLandmarks || !results.multiHandLandmarks.length) return;
+
+        const lm = results.multiHandLandmarks[0];
+        const count = isOpenPalm(lm) ? 5 : countFingers(lm);
+        handleGesture(count);
+      }
+
+      const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.65
+      });
+
+      hands.onResults(onHandResults);
+
+      const mpCamera = new Camera(video, {
+        onFrame: async () => {
+          if (video.readyState >= 2) {
+            await hands.send({ image: video });
+          }
+        },
+        width: 640,
+        height: 480
+      });
+
+      async function startExperience() {
+        try {
+          startBtn.textContent = "启动中...";
+          await mpCamera.start();
+          startBtn.classList.add("hidden");
+        } catch (err) {
+          console.warn("Camera start failed:", err);
+          startBtn.textContent = "摄像头未开启，点我重试";
+        }
+      }
+
+      startBtn.addEventListener("click", startExperience);
+      startExperience();
+
+      fullscreenBtn.addEventListener("click", async () => {
+        try {
+          if (!document.fullscreenElement) {
+            await app.requestFullscreen();
+          } else {
+            await document.exitFullscreen();
+          }
+        } catch (err) {
+          console.warn("Fullscreen failed:", err);
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        mobile = Math.min(width, height) <= 700;
+
+        camera.left = -width / 2;
+        camera.right = width / 2;
+        camera.top = height / 2;
+        camera.bottom = -height / 2;
+        camera.updateProjectionMatrix();
+
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.45 : 2));
+        renderer.setSize(width, height);
+      });
+    })();
+  </script>
+</body>
+</html>
